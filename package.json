@@ -4,6 +4,17 @@
   "description": "像 DSH 一样按工作区分组显示 Claude Code 会话，一键切换工作区",
   "version": "0.1.0",
   "publisher": "local-wyj",
+  "icon": "media/icon.svg",
+  "keywords": [
+    "claude-code",
+    "claude",
+    "workspace",
+    "session-manager",
+    "sidebar",
+    "tree-view",
+    "multi-root",
+    "productivity"
+  ],
   "engines": {
     "vscode": "^1.85.0"
   },

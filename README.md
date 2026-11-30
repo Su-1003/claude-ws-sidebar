@@ -1,12 +1,38 @@
 # Claude Workspace Sidebar / Claude 工作空间
 
-[中文文档](#中文文档) | [English Docs](#english-documentation)
+<p align="center">
+  <img src="media/icon.svg" width="96" height="96" alt="Claude Workspace Sidebar">
+</p>
+
+<p align="center">
+  <a href="https://github.com/Su-1003/claude-ws-sidebar"><img src="https://img.shields.io/github/license/Su-1003/claude-ws-sidebar?label=license&labelColor=333&color=00897B" alt="License"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/platform-VS_Code-007ACC?labelColor=333" alt="Platform"></a>
+  <img src="https://img.shields.io/badge/language-JavaScript-F7DF1E?labelColor=333" alt="Language">
+  <img src="https://img.shields.io/badge/engine-VS_Code_1.85%2B-2c3e6b?labelColor=333" alt="VS Code Engine">
+  <img src="https://img.shields.io/badge/build_step-none-8e44ad?labelColor=333" alt="Build Step">
+  <img src="https://img.shields.io/badge/extension-local%2Fsideload-blue?labelColor=333" alt="Extension Type">
+</p>
+
+<p align="center">
+  给 VS Code 的 Claude Code 扩展加一个工作区会话管理侧栏 ——<br>
+  像 DSH 一样按工作区分组显示会话，一键切换。
+</p>
+
+<p align="center">
+  <a href="#zh">中文文档</a> · <a href="#en">English Docs</a>
+</p>
 
 ---
 
-## 中文文档
+## 中文文档 {#zh}
 
-像 DSH 一样，按「工作区」分组显示 Claude Code 的本地会话，并支持快速切换。
+### 这是什么
+
+一个 **VS Code 侧栏扩展**，把 Claude Code CLI 的本地会话按多根工作区（multi-root workspace）分组显示，支持一键恢复和切换。
+
+| license | MIT | dependencies | none | build step | none |
+|---|---|---|---|---|---|
+| **platform** | VS Code | **engine** | 1.85+ | **tested on** | Windows 11 |
 
 ### 功能
 
@@ -30,6 +56,7 @@
 - 不属于任何工作区的会话可收在 **其他位置** 分组（默认隐藏）
 - 会话记录的目录被改名/删除时，行尾标注 `· 原目录已不存在`
 
+<a id="install"></a>
 ### 安装
 
 #### 方式一：从本地文件夹安装（开发/自用）
@@ -92,9 +119,15 @@ vsce package                   # 生成 .vsix 文件
 
 ---
 
-## English Documentation
+## English Documentation {#en}
 
-A VS Code sidebar extension that groups your local Claude Code sessions by workspace, with one-click switching — inspired by DSH's session management.
+### What is this
+
+A **VS Code sidebar extension** that groups your local Claude Code CLI sessions by multi-root workspace, with one-click resume and switching.
+
+| license | MIT | dependencies | none | build step | none |
+|---|---|---|---|---|---|
+| **platform** | VS Code | **engine** | 1.85+ | **tested on** | Windows 11 |
 
 ### Features
 
