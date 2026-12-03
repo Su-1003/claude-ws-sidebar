@@ -19,12 +19,12 @@
 </p>
 
 <p align="center">
-  <a href="#zh">中文文档</a> · <a href="#en">English Docs</a>
+  <a href="#中文文档">中文文档</a> · <a href="#english-documentation">English Docs</a>
 </p>
 
 ---
 
-## 中文文档 {#zh}
+## 中文文档
 
 ### 这是什么
 
@@ -126,7 +126,7 @@ vsce package                   # 生成 .vsix 文件
 
 ---
 
-## English Documentation {#en}
+## English Documentation
 
 ### What is this
 
