@@ -2,7 +2,7 @@
   "name": "claude-ws-sidebar",
   "displayName": "Claude 工作空间",
   "description": "像 DSH 一样按工作区分组显示 Claude Code 会话，一键切换工作区",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "local-wyj",
   "icon": "media/icon.svg",
   "keywords": [
@@ -102,6 +102,11 @@
         "command": "claudeWs.repatchNow",
         "title": "恢复 Claude 扩展本地补丁",
         "icon": "$(wrench)"
+      },
+      {
+        "command": "claudeWs.pickAccentColor",
+        "title": "选择强调色",
+        "icon": "$(symbol-color)"
       }
     ],
     "menus": {
@@ -125,6 +130,11 @@
           "command": "claudeWs.restoreFromTrash",
           "when": "view == claudeWs.view",
           "group": "navigation@4"
+        },
+        {
+          "command": "claudeWs.pickAccentColor",
+          "when": "view == claudeWs.view",
+          "group": "navigation@5"
         }
       ],
       "view/item/context": [
@@ -257,6 +267,24 @@
           "type": "string",
           "default": "",
           "description": "聊天记录备份脚本（backup-projects.ps1）的绝对路径。为空则不启用备份。"
+        },
+        "claudeWs.accentColor": {
+          "type": "string",
+          "default": "#00bfff",
+          "description": "编辑器字符串、HTML/XML 标签与聊天行内代码的强调色（十六进制，如 #00bfff）。启动时自动应用，改完立即生效。"
+        },
+        "claudeWs.accentColorScope": {
+          "type": "string",
+          "enum": [
+            "currentTheme",
+            "allThemes"
+          ],
+          "enumDescriptions": [
+            "只对当前配色主题生效（切换主题后自动跟随到新主题）",
+            "对所有配色主题生效"
+          ],
+          "default": "currentTheme",
+          "description": "强调色的应用范围。"
         }
       }
     }

@@ -3,6 +3,7 @@
 const vscode = require('vscode');
 const path = require('path');
 const fs = require('fs');
+const { execSync } = require('child_process');
 const lib = require('./lib');
 
 let view;
@@ -26,8 +27,22 @@ class WsProvider {
   load() {
     if (this._data) return this._data;
     const cfg = vscode.workspace.getConfiguration('claudeWs');
-    const wsFile = cfg.get('workspaceFile');
-    const wsRoot = cfg.get('workspaceRoot');
+    let wsFile = cfg.get('workspaceFile');
+    let wsRoot = cfg.get('workspaceRoot');
+    // 没配置时依次回退：记住的 workspace 文件 → 当前打开的 .code-workspace →
+    // 当前目录 / 上一级目录里的 *.code-workspace → 第一个工作区文件夹
+    if (!wsFile && stateStore) {
+      const remembered = stateStore.get('workspaceFile');
+      if (remembered && fs.existsSync(remembered)) wsFile = remembered;
+    }
+    if (!wsFile && vscode.workspace.workspaceFile) {
+      wsFile = vscode.workspace.workspaceFile.fsPath;
+    }
+    if (!wsFile && !wsRoot && vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length) {
+      const root = vscode.workspace.workspaceFolders[0].uri.fsPath;
+      wsFile = lib.findWorkspaceFile(root) || lib.findWorkspaceFile(path.dirname(root)) || '';
+      if (!wsFile) wsRoot = root;
+    }
     const projectsDir = lib.expandHome(cfg.get('projectsDir') || lib.defaultProjectsDir());
 
     const hidden = new Set((cfg.get('hiddenWorkspaces') || []).map((n) => String(n).toLowerCase()));
@@ -59,6 +74,9 @@ class WsProvider {
       });
     }
 
+    // 当前选中的工作区置顶（其余保持原顺序），切换后一眼能看出来
+    items.sort((a, b) => (b.current ? 1 : 0) - (a.current ? 1 : 0));
+
     this._data = { workspaces, items };
     return this._data;
   }
@@ -78,7 +96,8 @@ class WsProvider {
       );
       item.id = 'ws:' + element.ws.path;
       item.contextValue = 'claudeWorkspace';
-      item.iconPath = new vscode.ThemeIcon(element.current ? 'folder-active' : 'folder');
+      const colored = (element.current && !element.isOther) ? currentWorkspaceIcon() : null;
+      item.iconPath = colored || new vscode.ThemeIcon(element.current ? 'folder-active' : 'folder');
       item.description = element.current ? '当前' : '';
       item.tooltip = element.isOther ? '会话的工作目录不在任何工作区下面' : element.ws.path;
       if (!element.isOther) {
@@ -125,7 +144,8 @@ class WsProvider {
 
   getChildren(element) {
     const data = this.load();
-    if (!element) return [{ kind: 'pinned' }];
+    // 根节点直接平铺工作区分组（不再套 Pinned 外壳）
+    if (!element) return data.items;
     if (element.kind === 'pinned') return data.items;
     if (element.kind === 'workspace' || element.kind === 'other') {
       const max = Math.max(1, vscode.workspace.getConfiguration('claudeWs').get('maxSessionsPerWorkspace') || 8);
@@ -146,12 +166,14 @@ class WsProvider {
 }
 
 function getCurrentRoot() {
+  const folders = vscode.workspace.workspaceFolders;
+  // 多根工作区：以第一个文件夹为准（官方 Claude 面板的新会话目录也取它）
+  if (folders && folders.length > 1) return folders[0].uri.fsPath;
   const ed = vscode.window.activeTextEditor;
   if (ed) {
     const f = vscode.workspace.getWorkspaceFolder(ed.document.uri);
     if (f) return f.uri.fsPath;
   }
-  const folders = vscode.workspace.workspaceFolders;
   if (folders && folders.length === 1) return folders[0].uri.fsPath;
   return null;
 }
@@ -228,7 +250,10 @@ async function workspaceActions(entry) {
       await vscode.commands.executeCommand('vscode.openFolder', uri, true);
       break;
     case 'sameWindow':
-      await vscode.commands.executeCommand('vscode.openFolder', uri, false);
+      await vscode.commands.executeCommand('vscode.openFolder', uri, {
+        forceNewWindow: false,
+        forceReuseWindow: true,
+      });
       break;
     case 'explorer':
       await vscode.commands.executeCommand('revealInExplorer', uri);
@@ -252,6 +277,8 @@ async function newSessionIn(ws, opts) {
     const cfg = vscode.workspace.getConfiguration('claudeWs');
     if (cfg.get('newSessionUsesPanel') !== false && officialExtension()) {
       try {
+        // 官方面板按第一个工作区文件夹决定新会话目录，先把它挪到第一位
+        await focusWorkspaceFolder(ws);
         await vscode.commands.executeCommand('claude-vscode.sidebar.open');
         await vscode.commands.executeCommand('claude-vscode.newConversation');
         return;
@@ -293,21 +320,87 @@ async function newSession() {
 
 async function pickWorkspace() {
   const data = provider.load();
-  if (!data.items.length) {
+  const list = (data.items || []).filter((i) => i.ws && i.ws.path);
+  if (!list.length) {
     vscode.window.showWarningMessage('没有找到工作区，请检查 claudeWs.workspaceFile 配置。');
     return;
   }
   const pick = await vscode.window.showQuickPick(
-    data.items.map((i) => ({
+    list.map((i) => ({
       label: (i.current ? '$(folder-active) ' : '$(folder) ') + i.ws.name,
-      description: i.sessions.length + ' 个会话',
+      description: (i.current ? '当前 · ' : '') + i.sessions.length + ' 个会话',
       detail: i.ws.path,
       entry: i,
     })),
     { title: '切换到哪个工作区？', matchOnDescription: true, matchOnDetail: true }
   );
   if (!pick) return;
-  await workspaceActions(pick.entry);
+  const ws = pick.entry.ws;
+  const first = (vscode.workspace.workspaceFolders || [])[0];
+  const isRealCurrent = !!first && lib.norm(first.uri.fsPath) === lib.norm(ws.path);
+  if (isRealCurrent) {
+    vscode.window.setStatusBarMessage('已经是当前工作区：' + ws.name, 3000);
+    return;
+  }
+  // 把目标工作区挪到工作区列表第一位：官方 Claude 面板新建会话时以第一个文件夹为 cwd，
+  // 这样切换后新建的会话才真正在目标目录里工作。四个工作区一个都不少。
+  const moved = await focusWorkspaceFolder(ws);
+  provider.refresh();
+  view.description = currentLabel();
+  updateStatus();
+  if (moved) {
+    vscode.window.setStatusBarMessage('已切换到工作区：' + ws.name + '（新会话将在此目录创建）', 4000);
+  } else {
+    vscode.window.setStatusBarMessage('切换失败：未能调整文件夹顺序（' + ws.name + '）', 5000);
+  }
+}
+
+/**
+ * 把某个工作区文件夹挪到 VS Code 工作区文件夹列表的第一位。
+ * 官方 Claude 扩展用「第一个工作区文件夹」作为新会话的工作目录。
+ * 做法：先移除再插到最前（API 不支持直接重排；两次调用之间需等变更事件）。
+ */
+function waitFoldersChange(timeoutMs) {
+  return new Promise((resolve) => {
+    let done = false;
+    const sub = vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      if (done) return;
+      done = true;
+      sub.dispose();
+      resolve(true);
+    });
+    setTimeout(() => {
+      if (done) return;
+      done = true;
+      sub.dispose();
+      resolve(false);
+    }, timeoutMs || 1500);
+  });
+}
+
+async function focusWorkspaceFolder(ws) {
+  if (!ws || !ws.path) return false;
+  const folders = vscode.workspace.workspaceFolders || [];
+  if (folders.length <= 1) return false;
+  const idx = folders.findIndex((f) => lib.norm(f.uri.fsPath) === lib.norm(ws.path));
+  if (idx < 0) return false;
+  if (idx === 0) return true;
+  const target = folders[idx];
+  const spec = { uri: target.uri, name: target.name };
+  try {
+    if (!vscode.workspace.updateWorkspaceFolders(idx, 1)) return false;
+    await waitFoldersChange();
+    if (!vscode.workspace.updateWorkspaceFolders(0, 0, spec)) {
+      vscode.workspace.updateWorkspaceFolders(0, 0, spec);
+      return false;
+    }
+    await waitFoldersChange();
+    const first = (vscode.workspace.workspaceFolders || [])[0];
+    return !!first && lib.norm(first.uri.fsPath) === lib.norm(ws.path);
+  } catch (e) {
+    try { vscode.workspace.updateWorkspaceFolders(0, 0, spec); } catch (e2) { /* 尽力恢复 */ }
+    return false;
+  }
 }
 
 /**
@@ -421,6 +514,9 @@ async function deleteSession(entry) {
   );
   if (ok !== '删除') return;
   try {
+    // 先杀掉仍在往该会话文件写入的 claude.exe 进程（--resume=<sessionId>），
+    // 否则文件会被重建、Sessions 面板也不会同步消失。
+    killClaudeProcessForSession(s.id);
     const dest = lib.moveSessionToTrash(s.file, projectsDirResolved());
     sessionNames.delete(s.id);
     saveNames();
@@ -428,6 +524,25 @@ async function deleteSession(entry) {
     vscode.window.setStatusBarMessage('已移到回收站：' + dest, 6000);
   } catch (e) {
     vscode.window.showErrorMessage('删除失败：' + (e && e.message));
+  }
+}
+
+/**
+ * 查找并终止 --resume=<sessionId> 匹配当前会话的 claude.exe 进程。
+ * 没有匹配进程时静默返回，不报错。
+ */
+function killClaudeProcessForSession(sessionId) {
+  try {
+    const out = execSync(
+      'powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"name=\'claude.exe\'\\" | Where-Object { $_.CommandLine -like \'*--resume=' + sessionId + '*\' } | Select-Object -ExpandProperty ProcessId"',
+      { encoding: 'utf8', timeout: 5000 }
+    );
+    const pids = out.trim().split(/\r?\n/).map(Number).filter((n) => n > 0);
+    for (const pid of pids) {
+      try { execSync('taskkill //PID ' + pid + ' //F', { encoding: 'utf8', timeout: 5000 }); } catch (_) {}
+    }
+  } catch (_) {
+    // 无匹配进程 / 查询失败，静默跳过
   }
 }
 
@@ -478,12 +593,178 @@ function revealSession(entry) {
 let provider;
 let ctx = null;
 
+// —— 强调色：编辑器字符串 / 标签 / 聊天行内代码 ——
+const ACCENT_GROUPS = [
+  { title: '蓝', colors: [
+    { hex: '#00bfff', name: '深天蓝' },
+    { hex: '#4fc1ff', name: '电光浅蓝' },
+    { hex: '#3794ff', name: 'VS Code 链接蓝' }
+  ] },
+  { title: '青绿', colors: [
+    { hex: '#7ee787', name: '亮绿' },
+    { hex: '#4ec9b0', name: '青' }
+  ] },
+  { title: '紫粉', colors: [
+    { hex: '#bd93f9', name: 'Dracula 紫' },
+    { hex: '#d2a8ff', name: '浅紫' },
+    { hex: '#ff7eb6', name: '粉' }
+  ] },
+  { title: '橙黄', colors: [
+    { hex: '#ffa657', name: '暖橙' },
+    { hex: '#ffd866', name: '亮黄' }
+  ] },
+  { title: '红灰', colors: [
+    { hex: '#ff7b72', name: '红' },
+    { hex: '#c9d1d9', name: '浅灰' }
+  ] }
+];
+const ACCENT_TAG_SCOPE = 'meta.tag, entity.other.attribute-name';
+const ACCENT_RE = /^#[0-9a-fA-F]{6}$/;
+
+let swatchDir = null;
+function ensureSwatchDir() {
+  if (!swatchDir) {
+    const base = (ctx && ctx.globalStorageUri && ctx.globalStorageUri.fsPath)
+      || path.join(require('os').tmpdir(), 'claude-ws-swatches');
+    swatchDir = path.join(base, 'swatches');
+    fs.mkdirSync(swatchDir, { recursive: true });
+  }
+  return swatchDir;
+}
+
+/** 给 QuickPick 生成颜色小圆点图标（SVG 文件缓存到扩展存储目录）。 */
+function swatchIcon(hex) {
+  try {
+    const dir = ensureSwatchDir();
+    const file = path.join(dir, 'swatch-' + hex.replace('#', '').toLowerCase() + '.svg');
+    if (!fs.existsSync(file)) {
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">' +
+        '<circle cx="8" cy="8" r="7" fill="' + hex + '" stroke="#888" stroke-width="1"/></svg>';
+      fs.writeFileSync(file, svg, 'utf8');
+    }
+    return vscode.Uri.file(file);
+  } catch (e) {
+    return undefined;
+  }
+}
+
+/** 当前工作区的图标：文件夹 + 对勾，用强调色（默认 #00bfff）着色。 */
+function currentWorkspaceIcon() {
+  try {
+    const cfg = vscode.workspace.getConfiguration('claudeWs');
+    let hex = String(cfg.get('accentColor') || '#00bfff').trim();
+    if (!ACCENT_RE.test(hex)) hex = '#00bfff';
+    const dir = ensureSwatchDir();
+    const file = path.join(dir, 'current-ws-' + hex.replace('#', '').toLowerCase() + '.svg');
+    if (!fs.existsSync(file)) {
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">' +
+        '<path d="M1.5 3.5A1.5 1.5 0 0 1 3 2h3l1.5 1.5h5.5A1.5 1.5 0 0 1 14.5 5v7A1.5 1.5 0 0 1 13 13.5H3A1.5 1.5 0 0 1 1.5 12z" fill="' + hex + '"/>' +
+        '<path d="M5 8.4l2 2 4-4" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      fs.writeFileSync(file, svg, 'utf8');
+    }
+    return vscode.Uri.file(file);
+  } catch (e) {
+    return undefined;
+  }
+}
+
+function currentColorTheme() {
+  return vscode.workspace.getConfiguration('workbench').get('colorTheme') || '';
+}
+
+function cloneJson(v) {
+  try { return JSON.parse(JSON.stringify(v)); } catch (e) { return {}; }
+}
+
+/**
+ * 把 claudeWs.accentColor 写入用户 settings.json（Global）：
+ *   1) editor.tokenColorCustomizations —— strings + meta.tag/entity.other.attribute-name
+ *   2) workbench.colorCustomizations —— textPreformat.foreground（聊天、预览里的行内代码）
+ * scope = currentTheme 时写入 `[当前主题名]` 子对象；切换主题后由配置监听自动补到新主题。
+ * 先读-合并-写，且与现值相同就不写盘，避免每次启动都产生 settings 变更。
+ */
+async function applyAccentColor() {
+  const cfg = vscode.workspace.getConfiguration('claudeWs');
+  const color = String(cfg.get('accentColor') || '').trim();
+  if (!ACCENT_RE.test(color)) return false;
+  const scopeAll = cfg.get('accentColorScope') === 'allThemes';
+  const theme = currentColorTheme();
+  const key = (!scopeAll && theme) ? '[' + theme + ']' : null;
+
+  const edCfg = vscode.workspace.getConfiguration('editor');
+  const edIns = edCfg.inspect('tokenColorCustomizations') || {};
+  const token = cloneJson(edIns.globalValue) || {};
+  const tokenTarget = key
+    ? (token[key] && typeof token[key] === 'object' ? token[key] : (token[key] = {}))
+    : token;
+  tokenTarget.strings = color;
+  if (!Array.isArray(tokenTarget.textMateRules)) tokenTarget.textMateRules = [];
+  const rule = tokenTarget.textMateRules.find((r) => r && r.scope === ACCENT_TAG_SCOPE);
+  if (rule) rule.settings = Object.assign({}, rule.settings, { foreground: color });
+  else tokenTarget.textMateRules.push({ scope: ACCENT_TAG_SCOPE, settings: { foreground: color } });
+  if (JSON.stringify(token) !== JSON.stringify(edIns.globalValue || {})) {
+    await edCfg.update('tokenColorCustomizations', token, vscode.ConfigurationTarget.Global);
+  }
+
+  const wbCfg = vscode.workspace.getConfiguration('workbench');
+  const wbIns = wbCfg.inspect('colorCustomizations') || {};
+  const wb = cloneJson(wbIns.globalValue) || {};
+  const wbTarget = key
+    ? (wb[key] && typeof wb[key] === 'object' ? wb[key] : (wb[key] = {}))
+    : wb;
+  wbTarget['textPreformat.foreground'] = color;
+  if (JSON.stringify(wb) !== JSON.stringify(wbIns.globalValue || {})) {
+    await wbCfg.update('colorCustomizations', wb, vscode.ConfigurationTarget.Global);
+  }
+  return true;
+}
+
+async function pickAccentColor() {
+  const cfg = vscode.workspace.getConfiguration('claudeWs');
+  const current = String(cfg.get('accentColor') || '').toLowerCase();
+  const items = [];
+  for (const group of ACCENT_GROUPS) {
+    items.push({ label: group.title, kind: vscode.QuickPickItemKind.Separator });
+    for (const p of group.colors) {
+      items.push({
+        label: p.hex + '  ' + p.name,
+        description: p.hex.toLowerCase() === current ? '当前' : '',
+        iconPath: swatchIcon(p.hex),
+        hex: p.hex
+      });
+    }
+  }
+  items.push({ label: '自定义颜色…', description: '输入十六进制，如 #66ccff', iconPath: new vscode.ThemeIcon('pencil'), hex: '' });
+  const pick = await vscode.window.showQuickPick(items, {
+    placeHolder: '选择强调色（编辑器字符串 / 标签 / 聊天行内代码）',
+    matchOnDescription: true
+  });
+  if (!pick) return;
+  let hex = pick.hex;
+  if (!hex) {
+    const input = await vscode.window.showInputBox({
+      prompt: '输入十六进制颜色',
+      value: current || '#00bfff',
+      validateInput: (v) => (ACCENT_RE.test(String(v).trim()) ? '' : '格式应为 #RRGGBB')
+    });
+    if (!input) return;
+    hex = String(input).trim();
+  }
+  await cfg.update('accentColor', hex, vscode.ConfigurationTarget.Global);
+  try { await applyAccentColor(); } catch (e) { /* 应用失败不影响命令本身 */ }
+}
+
+
 function activate(context) {
   ctx = context;
   provider = new WsProvider();
   stateStore = context.globalState;
   const saved = (stateStore && stateStore.get('sessionNames')) || {};
   sessionNames = new Map(Object.entries(saved));
+  // 记住当前的多根工作区文件，窗口切成单文件夹后也能找回完整列表
+  if (vscode.workspace.workspaceFile) {
+    stateStore.update('workspaceFile', vscode.workspace.workspaceFile.fsPath);
+  }
 
   view = vscode.window.createTreeView('claudeWs.view', {
     treeDataProvider: provider,
@@ -532,6 +813,17 @@ function activate(context) {
   try { autorepatch.startEnvGuard(); } catch (e) { /* 守护失败不影响扩展本体 */ }
   try { autorepatch.startGlobalSyncWatch(); } catch (e) { /* 同步监视失败不影响扩展本体 */ }
   try { autorepatch.startProjectBackup(); } catch (e) { /* 备份失败不影响扩展本体 */ }
+
+  // 强调色：启动时应用到当前主题；设置或主题变化时自动重新应用。
+  reg('claudeWs.pickAccentColor', () => pickAccentColor());
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+    if (e.affectsConfiguration('claudeWs.accentColor') ||
+        e.affectsConfiguration('claudeWs.accentColorScope') ||
+        e.affectsConfiguration('workbench.colorTheme')) {
+      applyAccentColor().catch(() => {});
+    }
+  }));
+  applyAccentColor().catch(() => {});
   setTimeout(() => {
     try { autorepatch.check(context); } catch (e) { /* 补丁失败不影响扩展本体 */ }
   }, 3000);
