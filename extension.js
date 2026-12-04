@@ -128,7 +128,11 @@ class WsProvider {
     item.contextValue = 'claudeSession';
     item.iconPath = new vscode.ThemeIcon('circle-outline');
     const cwdExists = lib.dirExists(s.cwd);
-    item.description = [relativeTime(s.mtime), cwdExists ? '' : '原目录已不存在'].filter(Boolean).join(' · ');
+    const descParts = [];
+    const timeText = relativeTime(s.mtime);
+    if (timeText) descParts.push(timeText);
+    if (!cwdExists) descParts.push('原目录已不存在');
+    item.description = descParts.length ? '(' + descParts.join(' · ') + ')' : '';
     item.tooltip = [
       s.title,
       '',
