@@ -78,6 +78,7 @@ class WsProvider {
     items.sort((a, b) => (b.current ? 1 : 0) - (a.current ? 1 : 0));
 
     this._data = { workspaces, items };
+    updateStatus();
     return this._data;
   }
 
@@ -166,6 +167,8 @@ class WsProvider {
 }
 
 function getCurrentRoot() {
+  const cfg = vscode.workspace.getConfiguration('claudeWs');
+  if (cfg.get('reorderOnSwitch') === false && selectedWsPath) return selectedWsPath;
   const folders = vscode.workspace.workspaceFolders;
   // 多根工作区：以第一个文件夹为准（官方 Claude 面板的新会话目录也取它）
   if (folders && folders.length > 1) return folders[0].uri.fsPath;
@@ -190,7 +193,14 @@ function currentLabel() {
 
 function updateStatus() {
   if (!status) return;
-  status.text = '$(folder) ' + currentLabel();
+  let text = '$(folder) ' + currentLabel();
+  try {
+    // 状态栏附带当前工作区的会话数（数据来自已加载的树，不触发额外扫描）
+    const data = provider && provider._data;
+    const cur = data && data.items ? data.items.find((i) => i.current) : null;
+    if (cur) text += '  ' + ((cur.sessions && cur.sessions.length) || 0);
+  } catch (e) { /* 数字失败不影响状态栏主体 */ }
+  status.text = text;
   status.tooltip = 'Claude 工作空间：点击切换';
 }
 
@@ -336,22 +346,39 @@ async function pickWorkspace() {
   );
   if (!pick) return;
   const ws = pick.entry.ws;
+  const cfg = vscode.workspace.getConfiguration('claudeWs');
+  const reorder = cfg.get('reorderOnSwitch') !== false;
   const first = (vscode.workspace.workspaceFolders || [])[0];
-  const isRealCurrent = !!first && lib.norm(first.uri.fsPath) === lib.norm(ws.path);
-  if (isRealCurrent) {
+  const effectiveRoot = reorder
+    ? (first ? first.uri.fsPath : '')
+    : (selectedWsPath || getCurrentRoot() || '');
+  const isCurrent = !!effectiveRoot && lib.norm(effectiveRoot) === lib.norm(ws.path);
+  if (isCurrent) {
     vscode.window.setStatusBarMessage('已经是当前工作区：' + ws.name, 3000);
     return;
   }
-  // 把目标工作区挪到工作区列表第一位：官方 Claude 面板新建会话时以第一个文件夹为 cwd，
-  // 这样切换后新建的会话才真正在目标目录里工作。四个工作区一个都不少。
-  const moved = await focusWorkspaceFolder(ws);
-  provider.refresh();
-  view.description = currentLabel();
-  updateStatus();
-  if (moved) {
-    vscode.window.setStatusBarMessage('已切换到工作区：' + ws.name + '（新会话将在此目录创建）', 4000);
+  if (reorder) {
+    // 把目标工作区挪到工作区列表第一位：官方 Claude 面板新建会话时以第一个文件夹为 cwd，
+    // 这样切换后新建的会话才真正在目标目录里工作。四个工作区一个都不少。
+    const moved = await focusWorkspaceFolder(ws);
+    selectedWsPath = null;
+    if (stateStore) stateStore.update('selectedWorkspace', '');
+    provider.refresh();
+    view.description = currentLabel();
+    updateStatus();
+    if (moved) {
+      vscode.window.setStatusBarMessage('已切换到工作区：' + ws.name + '（新会话将在此目录创建）', 4000);
+    } else {
+      vscode.window.setStatusBarMessage('切换失败：未能调整文件夹顺序（' + ws.name + '）', 5000);
+    }
   } else {
-    vscode.window.setStatusBarMessage('切换失败：未能调整文件夹顺序（' + ws.name + '）', 5000);
+    // 软切换：只改扩展内的当前标记，不改工作区文件
+    selectedWsPath = ws.path;
+    if (stateStore) stateStore.update('selectedWorkspace', selectedWsPath);
+    provider.refresh();
+    view.description = currentLabel();
+    updateStatus();
+    vscode.window.setStatusBarMessage('已标记当前工作区：' + ws.name + '（未改写工作区文件）', 4000);
   }
 }
 
@@ -592,6 +619,8 @@ function revealSession(entry) {
 
 let provider;
 let ctx = null;
+// 关闭 reorderOnSwitch 时的「软切换」选择：只改扩展内的当前标记，不改工作区文件
+let selectedWsPath = null;
 
 // —— 强调色：编辑器字符串 / 标签 / 聊天行内代码 ——
 const ACCENT_GROUPS = [
@@ -761,8 +790,9 @@ function activate(context) {
   stateStore = context.globalState;
   const saved = (stateStore && stateStore.get('sessionNames')) || {};
   sessionNames = new Map(Object.entries(saved));
+  selectedWsPath = (stateStore && stateStore.get('selectedWorkspace')) || null;
   // 记住当前的多根工作区文件，窗口切成单文件夹后也能找回完整列表
-  if (vscode.workspace.workspaceFile) {
+  if (stateStore && vscode.workspace.workspaceFile) {
     stateStore.update('workspaceFile', vscode.workspace.workspaceFile.fsPath);
   }
 

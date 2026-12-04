@@ -103,6 +103,7 @@ Uninstall: Find `Claude 工作空间` in Extensions view → Uninstall.
 | `claudeWs.backupScript` | `""` | Backup script absolute path |
 | `claudeWs.accentColor` | `#00bfff` | Accent color: editor strings, HTML/XML tags, chat inline code, current-workspace icon |
 | `claudeWs.accentColorScope` | `currentTheme` | Accent scope: `currentTheme` applies to the current theme only; `allThemes` applies to all themes |
+| `claudeWs.reorderOnSwitch` | `true` | Move the target workspace folder to the first position on switch (rewrites `*.code-workspace`); off = soft switch without touching the workspace file |
 
 **Default guardModelEnvValues:**
 
@@ -120,6 +121,7 @@ Uninstall: Find `Claude 工作空间` in Extensions view → Uninstall.
 - The official `anthropic.claude-code` extension is closed-source; this is a separate sidebar running alongside it
 - Session titles come from the first user message, not Claude's auto-generated title
 - Auto-repatch, global sync, and backup features require external script configuration; out-of-the-box usage covers session browsing and switching only
+- Switching relies on the observed behavior that the official Claude panel uses the first workspace folder as the new-session directory. If the official extension changes this, switching may stop affecting the new-session cwd. Set `claudeWs.reorderOnSwitch: false` to stop rewriting the workspace file and use the soft switch instead
 
 
 ---

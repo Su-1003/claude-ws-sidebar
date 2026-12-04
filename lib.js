@@ -125,12 +125,19 @@ function readAiTitle(file, size, tailBytes) {
 }
 
 /**
+ * 会话解析缓存：文件绝对路径 → { mtimeMs, size, record }。
+ * 刷新时 mtime 和大小都没变就直接复用，不再重读文件内容。
+ */
+const sessionCache = new Map();
+
+/**
  * 扫 Claude Code 的会话目录。每个 .jsonl 取：标题（第一条用户文本）、
  * 工作目录（environment 快照里的 workingDirectory）、修改时间。
  */
 function readSessions(projectsDir, maxBytes) {
   maxBytes = maxBytes || 256 * 1024;
   const out = [];
+  const seen = new Set();
   let dirs = [];
   try {
     dirs = fs
@@ -156,6 +163,13 @@ function readSessions(projectsDir, maxBytes) {
         continue;
       }
       if (!st.size) continue;
+      seen.add(file);
+
+      const cached = sessionCache.get(file);
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        out.push(cached.record);
+        continue;
+      }
 
       let text = '';
       try {
@@ -196,7 +210,7 @@ function readSessions(projectsDir, maxBytes) {
       // 官方会写 ai-title 行（就是面板里显示的那个标题），通常在文件尾部，单独读一段尾巴
       const aiTitle = readAiTitle(file, st.size);
 
-      out.push({
+      const record = {
         id: path.basename(f, '.jsonl'),
         file,
         title: cleanTitle(aiTitle || title) || '未命名会话',
@@ -204,9 +218,17 @@ function readSessions(projectsDir, maxBytes) {
         cwd,
         mtime: st.mtimeMs,
         size: st.size,
-      });
+      };
+      sessionCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, record });
+      out.push(record);
     }
   }
+
+  // 清掉已删除文件对应的缓存，避免长期增长
+  for (const key of sessionCache.keys()) {
+    if (!seen.has(key)) sessionCache.delete(key);
+  }
+
   out.sort((a, b) => b.mtime - a.mtime);
   return out;
 }

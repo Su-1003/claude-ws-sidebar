@@ -85,6 +85,7 @@ const stub = {
       return undefined;
     },
     onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
+    onDidChangeConfiguration: () => ({ dispose() {} }),
   },
   commands: {
     registerCommand: (id, fn) => {
@@ -153,3 +154,5 @@ if (kids2.length) {
   console.log('\n空工作区子节点:', kids2[0].kind, '→', k0.label);
 }
 console.log('\nOK');
+// 扩展激活时会注册定时器/监听器，进程不会自然退出；断言都跑完了，主动结束
+setTimeout(() => process.exit(0), 300);

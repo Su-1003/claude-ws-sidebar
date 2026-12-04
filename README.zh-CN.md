@@ -104,6 +104,7 @@ vsce package                   # 生成 .vsix 文件
 | `claudeWs.backupScript` | `""` | 备份脚本绝对路径 |
 | `claudeWs.accentColor` | `#00bfff` | 强调色：编辑器字符串、HTML/XML 标签、聊天行内代码、当前工作区图标 |
 | `claudeWs.accentColorScope` | `currentTheme` | 强调色范围：`currentTheme` 只对当前主题生效；`allThemes` 对所有主题生效 |
+| `claudeWs.reorderOnSwitch` | `true` | 切换工作区时把目标文件夹挪到第一位（会写回 `*.code-workspace`）；关闭后为软切换，不改工作区文件 |
 
 **guardModelEnvValues 默认值：**
 
@@ -121,6 +122,7 @@ vsce package                   # 生成 .vsix 文件
 - 官方 `anthropic.claude-code` 扩展是闭源的，本扩展是与其并排的独立侧栏，无法修改官方面板
 - 会话标题取自第一条用户消息，不是 Claude 自动生成的标题
 - 自动恢复补丁、全局同步、备份等功能需要额外配置脚本路径，开箱即用只包含会话浏览和切换
+- 切换工作区依赖「官方 Claude 面板以第一个工作区文件夹作为新会话目录」这一实测行为；官方扩展升级后若改变，切换可能不再影响新会话目录。可把 `claudeWs.reorderOnSwitch` 设为 `false` 停止改写工作区文件，改用软切换
 
 
 ---

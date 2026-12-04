@@ -1,0 +1,8 @@
+# 打包 VSIX 时排除的文件（vsce 会读取本文件）
+# 测试与样本数据：test/fixture 含真实会话样本与本机路径，绝不能进包
+test/**
+**/*.bak*
+**/*.log
+.vscode/**
+.gitignore
+.github/**

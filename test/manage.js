@@ -103,6 +103,7 @@ const stub = {
     }),
     getWorkspaceFolder: () => undefined,
     onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
+    onDidChangeConfiguration: () => ({ dispose() {} }),
   },
   commands: {
     registerCommand: (id, fn) => {
@@ -130,8 +131,8 @@ ext.activate({
 });
 
 function roots() {
-  // 根节点现在是 Pinned 分组，工作区在它下面
-  return provider.getChildren(provider.getChildren()[0]);
+  // 根节点直接平铺工作区（v0.2.0 起不再套 Pinned 外壳）
+  return provider.getChildren();
 }
 function sessionsOf(r) {
   return provider.getChildren(r);

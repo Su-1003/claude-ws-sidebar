@@ -4,6 +4,15 @@
   "description": "像 DSH 一样按工作区分组显示 Claude Code 会话，一键切换工作区",
   "version": "0.2.0",
   "publisher": "local-wyj",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Su-1003/claude-ws-sidebar.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Su-1003/claude-ws-sidebar/issues"
+  },
+  "homepage": "https://github.com/Su-1003/claude-ws-sidebar#readme",
   "icon": "media/icon.svg",
   "keywords": [
     "claude-code",
@@ -285,6 +294,11 @@
           ],
           "default": "currentTheme",
           "description": "强调色的应用范围。"
+        },
+        "claudeWs.reorderOnSwitch": {
+          "type": "boolean",
+          "default": true,
+          "description": "切换工作区时把目标工作区挪到 VS Code 文件夹列表第一位（会写回 *.code-workspace）。关掉后只改扩展内的当前标记，不改工作区文件。"
         }
       }
     }
