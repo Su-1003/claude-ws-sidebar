@@ -127,11 +127,12 @@ class WsProvider {
     item.id = 's:' + s.file;
     item.contextValue = 'claudeSession';
     item.iconPath = new vscode.ThemeIcon('circle-outline');
-    item.description = lib.dirExists(s.cwd) ? '' : '原目录已不存在';
+    const cwdExists = lib.dirExists(s.cwd);
+    item.description = [relativeTime(s.mtime), cwdExists ? '' : '原目录已不存在'].filter(Boolean).join(' · ');
     item.tooltip = [
       s.title,
       '',
-      '目录：' + (s.cwd || element.ws.path) + (lib.dirExists(s.cwd) ? '' : '（已不存在）'),
+      '目录：' + (s.cwd || element.ws.path) + (cwdExists ? '' : '（已不存在）'),
       '修改：' + new Date(s.mtime).toLocaleString(),
       '会话 ID：' + s.id,
     ].join('\n');
@@ -179,6 +180,23 @@ function getCurrentRoot() {
   }
   if (folders && folders.length === 1) return folders[0].uri.fsPath;
   return null;
+}
+
+/** 相对时间：刚刚 / N分钟 / N小时 / N天 / N个月 / N年（会话行的时间戳用）。 */
+function relativeTime(ts) {
+  if (!ts) return '';
+  const diff = Date.now() - ts;
+  if (diff < 0) return '刚刚';
+  const minutes = Math.floor(diff / 60000);
+  if (minutes < 1) return '刚刚';
+  if (minutes < 60) return minutes + '分钟';
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours + '小时';
+  const days = Math.floor(hours / 24);
+  if (days < 30) return days + '天';
+  const months = Math.floor(days / 30);
+  if (months < 12) return months + '个月';
+  return Math.floor(months / 12) + '年';
 }
 
 function currentLabel() {
