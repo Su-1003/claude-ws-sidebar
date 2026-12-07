@@ -3,13 +3,15 @@
 const vscode = require('vscode');
 const path = require('path');
 const fs = require('fs');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const lib = require('./lib');
 
 let view;
 let status;
 let sessionNames = new Map();
 let stateStore = null;
+let wsStateStore = null;
+let sessionWatcher = null;
 
 class WsProvider {
   constructor() {
@@ -46,11 +48,11 @@ class WsProvider {
     const projectsDir = lib.expandHome(cfg.get('projectsDir') || lib.defaultProjectsDir());
 
     const hidden = new Set((cfg.get('hiddenWorkspaces') || []).map((n) => String(n).toLowerCase()));
-    const workspaces = lib
-      .readWorkspaces(wsFile, wsRoot)
-      .filter((w) => !hidden.has(String(w.name).toLowerCase()));
+    const allWorkspaces = lib.readWorkspaces(wsFile, wsRoot);
+    const workspaces = allWorkspaces.filter((w) => !hidden.has(String(w.name).toLowerCase()));
     const sessions = lib.readSessions(projectsDir);
-    const grouped = lib.groupSessions(sessions, workspaces);
+    // 按「全部工作区」分组：被 hiddenWorkspaces 隐藏的工作区，其会话也不该落到「其他位置」
+    const grouped = lib.groupSessions(sessions, allWorkspaces);
     const currentRoot = getCurrentRoot();
 
     const items = workspaces.map((w) => ({
@@ -62,7 +64,7 @@ class WsProvider {
 
     // 不属于任何工作区的会话单独收一组，别让它们凭空消失（默认隐藏，见 claudeWs.showOtherSessions）
     const mapped = new Set();
-    for (const it of items) for (const s of it.sessions) mapped.add(s.file);
+    for (const list of grouped.values()) for (const s of list) mapped.add(s.file);
     const orphans = sessions.filter((s) => !mapped.has(s.file));
     if (orphans.length && cfg.get('showOtherSessions') !== false) {
       items.push({
@@ -83,12 +85,6 @@ class WsProvider {
   }
 
   getTreeItem(element) {
-    if (element.kind === 'pinned') {
-      const item = new vscode.TreeItem('Pinned', vscode.TreeItemCollapsibleState.Expanded);
-      item.id = 'pinned';
-      item.contextValue = 'claudePinned';
-      return item;
-    }
     if (element.kind === 'workspace' || element.kind === 'other') {
       const n = element.sessions.length;
       const item = new vscode.TreeItem(
@@ -120,6 +116,19 @@ class WsProvider {
       return item;
     }
 
+    // 「还有 N 个」提示节点（超出 maxSessionsPerWorkspace 的部分）
+    if (element.kind === 'more') {
+      const item = new vscode.TreeItem('还有 ' + element.rest + ' 个会话…', vscode.TreeItemCollapsibleState.None);
+      item.iconPath = new vscode.ThemeIcon('ellipsis');
+      item.tooltip = '调大 claudeWs.maxSessionsPerWorkspace 可显示更多';
+      item.command = {
+        command: 'workbench.action.openSettings',
+        title: '打开设置',
+        arguments: ['claudeWs.maxSessionsPerWorkspace'],
+      };
+      return item;
+    }
+
     // session
     const s = element.session;
     const custom = sessionNames.get(s.id);
@@ -129,7 +138,7 @@ class WsProvider {
     item.iconPath = new vscode.ThemeIcon('circle-outline');
     const cwdExists = lib.dirExists(s.cwd);
     const descParts = [];
-    const timeText = relativeTime(s.mtime);
+    const timeText = lib.relativeTime(s.mtime);
     if (timeText) descParts.push(timeText);
     if (!cwdExists) descParts.push('原目录已不存在');
     item.description = descParts.length ? '(' + descParts.join(' · ') + ')' : '';
@@ -152,7 +161,6 @@ class WsProvider {
     const data = this.load();
     // 根节点直接平铺工作区分组（不再套 Pinned 外壳）
     if (!element) return data.items;
-    if (element.kind === 'pinned') return data.items;
     if (element.kind === 'workspace' || element.kind === 'other') {
       const max = Math.max(1, vscode.workspace.getConfiguration('claudeWs').get('maxSessionsPerWorkspace') || 8);
       const list = element.sessions.slice(0, max).map((s) => ({
@@ -161,6 +169,9 @@ class WsProvider {
         ws: element.ws,
       }));
       if (list.length === 0) return [{ kind: 'empty', ws: element.ws }];
+      if (element.sessions.length > max) {
+        list.push({ kind: 'more', ws: element.ws, rest: element.sessions.length - max });
+      }
       return list;
     }
     return [];
@@ -172,8 +183,8 @@ class WsProvider {
 }
 
 function getCurrentRoot() {
-  const cfg = vscode.workspace.getConfiguration('claudeWs');
-  if (cfg.get('reorderOnSwitch') === false && selectedWsPath) return selectedWsPath;
+  // 软切换选中的工作区优先（重排模式下这个值会被清空）
+  if (selectedWsPath) return selectedWsPath;
   const folders = vscode.workspace.workspaceFolders;
   // 多根工作区：以第一个文件夹为准（官方 Claude 面板的新会话目录也取它）
   if (folders && folders.length > 1) return folders[0].uri.fsPath;
@@ -184,23 +195,6 @@ function getCurrentRoot() {
   }
   if (folders && folders.length === 1) return folders[0].uri.fsPath;
   return null;
-}
-
-/** 相对时间：刚刚 / N分钟 / N小时 / N天 / N个月 / N年（会话行的时间戳用）。 */
-function relativeTime(ts) {
-  if (!ts) return '';
-  const diff = Date.now() - ts;
-  if (diff < 0) return '刚刚';
-  const minutes = Math.floor(diff / 60000);
-  if (minutes < 1) return '刚刚';
-  if (minutes < 60) return minutes + '分钟';
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return hours + '小时';
-  const days = Math.floor(hours / 24);
-  if (days < 30) return days + '天';
-  const months = Math.floor(days / 30);
-  if (months < 12) return months + '个月';
-  return Math.floor(months / 12) + '年';
 }
 
 function currentLabel() {
@@ -308,14 +302,23 @@ async function newSessionIn(ws, opts) {
   if (usePanel) {
     const cfg = vscode.workspace.getConfiguration('claudeWs');
     if (cfg.get('newSessionUsesPanel') !== false && officialExtension()) {
-      try {
-        // 官方面板按第一个工作区文件夹决定新会话目录，先把它挪到第一位
-        await focusWorkspaceFolder(ws);
-        await vscode.commands.executeCommand('claude-vscode.sidebar.open');
-        await vscode.commands.executeCommand('claude-vscode.newConversation');
-        return;
-      } catch (e) {
-        // 官方命令变了就退回终端
+      // 官方面板按「第一个工作区文件夹」决定新会话目录。单文件夹窗口里目标不是该文件夹、
+      // 或多根窗口里挪不动文件夹时，面板会把会话建到别处 —— 改走终端，锁定目标目录。
+      const folders = vscode.workspace.workspaceFolders || [];
+      let canPanel;
+      if (!folders.length) canPanel = true;
+      else if (folders.length === 1) canPanel = lib.norm(folders[0].uri.fsPath) === lib.norm(ws.path);
+      else canPanel = await focusWorkspaceFolder(ws);
+      if (canPanel) {
+        try {
+          await vscode.commands.executeCommand('claude-vscode.sidebar.open');
+          await vscode.commands.executeCommand('claude-vscode.newConversation');
+          return;
+        } catch (e) {
+          // 官方命令变了就退回终端
+        }
+      } else {
+        vscode.window.setStatusBarMessage('该工作区不是面板当前目录，已改用终端锁定目录新建：' + ws.name, 5000);
       }
     }
   }
@@ -370,21 +373,25 @@ async function pickWorkspace() {
   const ws = pick.entry.ws;
   const cfg = vscode.workspace.getConfiguration('claudeWs');
   const reorder = cfg.get('reorderOnSwitch') !== false;
-  const first = (vscode.workspace.workspaceFolders || [])[0];
-  const effectiveRoot = reorder
-    ? (first ? first.uri.fsPath : '')
+  const folders = vscode.workspace.workspaceFolders || [];
+  const idx = folders.findIndex((f) => lib.norm(f.uri.fsPath) === lib.norm(ws.path));
+  // 只有多根窗口、且目标就在文件夹列表里，才能靠重排真正「切换」；
+  // 单文件夹窗口或目标不在列表里时自动降级为软切换，不再报「切换失败」。
+  const canReorder = reorder && folders.length > 1 && idx >= 0;
+  const effectiveRoot = canReorder
+    ? (folders[0] ? folders[0].uri.fsPath : '')
     : (selectedWsPath || getCurrentRoot() || '');
   const isCurrent = !!effectiveRoot && lib.norm(effectiveRoot) === lib.norm(ws.path);
   if (isCurrent) {
     vscode.window.setStatusBarMessage('已经是当前工作区：' + ws.name, 3000);
     return;
   }
-  if (reorder) {
+  if (canReorder) {
     // 把目标工作区挪到工作区列表第一位：官方 Claude 面板新建会话时以第一个文件夹为 cwd，
     // 这样切换后新建的会话才真正在目标目录里工作。四个工作区一个都不少。
     const moved = await focusWorkspaceFolder(ws);
     selectedWsPath = null;
-    if (stateStore) stateStore.update('selectedWorkspace', '');
+    if (wsStateStore) wsStateStore.update('selectedWorkspace', '');
     provider.refresh();
     view.description = currentLabel();
     updateStatus();
@@ -396,11 +403,12 @@ async function pickWorkspace() {
   } else {
     // 软切换：只改扩展内的当前标记，不改工作区文件
     selectedWsPath = ws.path;
-    if (stateStore) stateStore.update('selectedWorkspace', selectedWsPath);
+    if (wsStateStore) wsStateStore.update('selectedWorkspace', selectedWsPath);
     provider.refresh();
     view.description = currentLabel();
     updateStatus();
-    vscode.window.setStatusBarMessage('已标记当前工作区：' + ws.name + '（未改写工作区文件）', 4000);
+    const why = reorder ? '当前窗口只有一个文件夹，' : '';
+    vscode.window.setStatusBarMessage('已标记当前工作区：' + ws.name + '（' + why + '未改写工作区文件）', 4000);
   }
 }
 
@@ -458,10 +466,6 @@ async function focusWorkspaceFolder(ws) {
  * 补丁不在时，那些目录的会话点进面板会变成空白新会话，只能走终端。
  * 返回 '' 表示判断不了（没有工作区文件夹），此时保持原逻辑。
  */
-function panelSessionRoot() {
-  const folders = vscode.workspace.workspaceFolders;
-  return folders && folders.length ? folders[0].uri.fsPath : '';
-}
 
 let crossDirPatchCache = null;
 
@@ -558,12 +562,12 @@ async function deleteSession(entry) {
   const title = sessionNames.get(s.id) || s.title;
   const ok = await vscode.window.showWarningMessage(
     '删除会话「' + title + '」？',
-    { modal: true, detail: '不真删：会话文件会挪到 .claude/projects/.trash，想恢复把它搬回去即可。' },
+    { modal: true, detail: '不真删：会话文件会挪到 .claude/projects/.trash，想恢复用工具栏的「从回收站恢复」。超过保留期（默认 14 天）后会自动移入 Windows 回收站。' },
     '删除'
   );
   if (ok !== '删除') return;
   try {
-    // 先杀掉仍在往该会话文件写入的 claude.exe 进程（--resume=<sessionId>），
+    // 先杀掉仍在往该会话文件写入的 claude.exe 进程（--resume <id> 或 --resume=<id>），
     // 否则文件会被重建、Sessions 面板也不会同步消失。
     killClaudeProcessForSession(s.id);
     const dest = lib.moveSessionToTrash(s.file, projectsDirResolved());
@@ -577,18 +581,36 @@ async function deleteSession(entry) {
 }
 
 /**
- * 查找并终止 --resume=<sessionId> 匹配当前会话的 claude.exe 进程。
+ * 查找并终止恢复自当前会话的 claude.exe 进程。
+ * 官方面板与终端两种写法的命令行都要匹配：--resume=<id> 和 --resume <id>。
  * 没有匹配进程时静默返回，不报错。
  */
 function killClaudeProcessForSession(sessionId) {
+  // 会话 ID 是 UUID；不符合就别拼进命令行
+  if (!/^[0-9A-Za-z-]+$/.test(String(sessionId || ''))) return;
   try {
-    const out = execSync(
-      'powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"name=\'claude.exe\'\\" | Where-Object { $_.CommandLine -like \'*--resume=' + sessionId + '*\' } | Select-Object -ExpandProperty ProcessId"',
-      { encoding: 'utf8', timeout: 5000 }
+    // 用 execFileSync + 参数数组，不经过 cmd.exe（taskkill 不认 bash 风格的 //PID）
+    const out = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-Command',
+        "Get-CimInstance Win32_Process -Filter \"name='claude.exe'\" | " +
+          "Where-Object { $_.CommandLine -like '*--resume=" + sessionId + "*' -or " +
+          "$_.CommandLine -like '*--resume " + sessionId + "*' } | " +
+          'Select-Object -ExpandProperty ProcessId',
+      ],
+      { encoding: 'utf8', timeout: 5000, windowsHide: true }
     );
     const pids = out.trim().split(/\r?\n/).map(Number).filter((n) => n > 0);
     for (const pid of pids) {
-      try { execSync('taskkill //PID ' + pid + ' //F', { encoding: 'utf8', timeout: 5000 }); } catch (_) {}
+      try {
+        execFileSync('taskkill', ['/PID', String(pid), '/F'], {
+          encoding: 'utf8',
+          timeout: 5000,
+          windowsHide: true,
+        });
+      } catch (_) {}
     }
   } catch (_) {
     // 无匹配进程 / 查询失败，静默跳过
@@ -810,9 +832,11 @@ function activate(context) {
   ctx = context;
   provider = new WsProvider();
   stateStore = context.globalState;
+  // 软切换的选择按窗口存（workspaceState），避免一个窗口的标记串到另一个窗口
+  wsStateStore = context.workspaceState;
   const saved = (stateStore && stateStore.get('sessionNames')) || {};
   sessionNames = new Map(Object.entries(saved));
-  selectedWsPath = (stateStore && stateStore.get('selectedWorkspace')) || null;
+  selectedWsPath = (wsStateStore && wsStateStore.get('selectedWorkspace')) || null;
   // 记住当前的多根工作区文件，窗口切成单文件夹后也能找回完整列表
   if (stateStore && vscode.workspace.workspaceFile) {
     stateStore.update('workspaceFile', vscode.workspace.workspaceFile.fsPath);
@@ -823,6 +847,7 @@ function activate(context) {
     showCollapseAll: true,
   });
   view.description = currentLabel();
+  context.subscriptions.push(view);
 
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
   status.command = 'claudeWs.pickWorkspace';
@@ -856,7 +881,7 @@ function activate(context) {
 
   // 文件变化后自动刷新（会话写入时）
   provider.refresh();
-  watchSessions();
+  restartSessionWatch();
 
   // Claude Code 扩展升级后自动恢复本地补丁（右对齐 / 药丸加宽 / 刻度条 / 汉化）。
   // 版本没变时零开销；变了才跑 repatch.js，并自动重载 webview。
@@ -865,10 +890,23 @@ function activate(context) {
   try { autorepatch.startEnvGuard(); } catch (e) { /* 守护失败不影响扩展本体 */ }
   try { autorepatch.startGlobalSyncWatch(); } catch (e) { /* 同步监视失败不影响扩展本体 */ }
   try { autorepatch.startProjectBackup(); } catch (e) { /* 备份失败不影响扩展本体 */ }
+  try { autorepatch.startTrashPrune(); } catch (e) { /* 回收站清理失败不影响扩展本体 */ }
 
   // 强调色：启动时应用到当前主题；设置或主题变化时自动重新应用。
+  // 其它 claudeWs.* 设置变了也要刷树（hiddenWorkspaces / maxSessions / showOtherSessions 等），
+  // projectsDir 变了还要把文件 watcher 挪到新目录。
   reg('claudeWs.pickAccentColor', () => pickAccentColor());
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+    if (e.affectsConfiguration('claudeWs.projectsDir')) restartSessionWatch();
+    if (e.affectsConfiguration('claudeWs.trashKeepDays') ||
+        e.affectsConfiguration('claudeWs.trashPruneScript')) {
+      try { autorepatch.startTrashPrune(); } catch (err) { /* ignore */ }
+    }
+    if (e.affectsConfiguration('claudeWs')) {
+      provider.refresh();
+      if (view) view.description = currentLabel();
+      updateStatus();
+    }
     if (e.affectsConfiguration('claudeWs.accentColor') ||
         e.affectsConfiguration('claudeWs.accentColorScope') ||
         e.affectsConfiguration('workbench.colorTheme')) {
@@ -884,7 +922,15 @@ function activate(context) {
 /**
  * 监听 ~/.claude/projects 下的 jsonl：新建对话、删对话、对话续写都自动刷树。
  * 带 1.5s 去抖 + 指纹比对，避免对话每写一行就重排一次树。
+ * 返回 disposable；projectsDir 设置变化时由 restartSessionWatch() 重建。
  */
+function restartSessionWatch() {
+  if (sessionWatcher) {
+    try { sessionWatcher.dispose(); } catch (e) { /* ignore */ }
+  }
+  sessionWatcher = watchSessions();
+}
+
 function watchSessions() {
   let timer = null;
   let lastSig = '';
@@ -947,20 +993,23 @@ function watchSessions() {
     folderWatcher.onDidCreate(kick);
     folderWatcher.onDidDelete(kick);
   }
-  if (watcher || folderWatcher) {
-    const disposable = {
-      dispose() {
-        if (timer) clearTimeout(timer);
-        if (watcher) watcher.dispose();
-        if (folderWatcher) folderWatcher.dispose();
-      },
-    };
-    if (ctx) ctx.subscriptions.push(disposable);
-    else if (watcher) watcher.dispose();
-  }
+  const disposable = {
+    dispose() {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (watcher) watcher.dispose();
+      if (folderWatcher) folderWatcher.dispose();
+    },
+  };
+  return disposable;
 }
 
 function deactivate() {
+  if (sessionWatcher) {
+    try { sessionWatcher.dispose(); } catch (e) { /* ignore */ }
+    sessionWatcher = null;
+  }
+  try { require('./autorepatch').stop(); } catch (e) { /* ignore */ }
   if (status) status.dispose();
 }
 

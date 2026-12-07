@@ -2,7 +2,7 @@
 
 // 用真实数据跑一遍纯逻辑，验证分组结果。
 // 用法：node check.js [工作区文件路径] [工作区根目录]
-// 例：  node check.js "C:\path\to\workspace.code-workspace" "C:\path\to"
+// 例：  node check.js <工作区文件路径> <工作区根目录>
 const path = require('path');
 const lib = require('../lib');
 

@@ -46,7 +46,7 @@ A **VS Code sidebar extension** that groups your local Claude Code CLI sessions 
 - **One-click session resume** — Clicking a session prefers the official Claude Code extension (`claude-vscode.editor.open`); falls back to terminal + `claude --resume <id>` if unavailable
 - **Context menu** — Resume / Open in terminal / Rename / Copy session ID / Reveal in folder / Delete
   - Rename only affects the sidebar (stored in extension globalState), not Claude's jsonl files
-  - Delete **moves** to `<projects>/.trash/` (timestamp-prefixed filename) — not permanent, restore by moving back
+  - Delete **moves** to `<projects>/.trash/` (timestamp-prefixed filename) — not permanent, restore from the toolbar; entries older than `trashKeepDays` (14 days by default) are moved to the OS Recycle Bin on startup
 - **New session** — Create in any workspace, via terminal or official panel
 - **Workspace actions** — Click workspace for menu: new session / open in new window / open in current window / reveal in explorer / copy path
 - **Title bar buttons** — New session, switch workspace, refresh, restore from trash, choose accent color
@@ -54,7 +54,7 @@ A **VS Code sidebar extension** that groups your local Claude Code CLI sessions 
 ### Data Sources
 
 - **Workspace list**: reads `workspaceFile` from settings; if empty, falls back in order: last remembered workspace file → the currently open `*.code-workspace` → a `*.code-workspace` in the current or parent directory → the first workspace folder
-- **Sessions**: Scans `~/.claude/projects/*/*.jsonl`, using the first user message as title and `environment.snapshot.workingDirectory` for grouping
+- **Sessions**: Scans `~/.claude/projects/*/*.jsonl`, using the first user message as title and the session's `cwd` (top-level `cwd` on message lines, falling back to `environment.snapshot.workingDirectory`) for grouping
 - **Grouping**: Sessions grouped by which workspace directory contains their working directory (longest prefix match)
 - Unmatched sessions can be shown in an **Other locations** group (hidden by default)
 - Sessions whose directory was renamed/deleted are marked with `· Original directory no longer exists`
@@ -93,27 +93,20 @@ Uninstall: Find `Claude 工作空间` in Extensions view → Uninstall.
 | `claudeWs.maxSessionsPerWorkspace` | `8` | Max sessions shown per workspace |
 | `claudeWs.preferOfficialPanel` | `true` | Prefer official extension to open sessions; off = always terminal |
 | `claudeWs.newSessionUsesPanel` | `true` | New session uses official panel; off = terminal |
-| `claudeWs.guardModelEnv` | `false` | Guard model names in `~/.claude/settings.json` |
-| `claudeWs.guardModelEnvValues` | See below | Model name mapping to enforce |
+| `claudeWs.guardModelEnv` | `false` | Guard model IDs in `~/.claude/settings.json` (derived from `*_MODEL_NAME`) |
 | `claudeWs.repatchScript` | `""` | Path to UI repatch script (empty = disabled) |
 | `claudeWs.syncGlobalOnChange` | `false` | Watch CLAUDE.md and sync to desktop mirror (requires script + dst) |
 | `claudeWs.syncGlobalScript` | `""` | Sync script absolute path |
 | `claudeWs.syncGlobalDst` | `""` | Mirror destination CLAUDE.md path |
 | `claudeWs.backupOnStart` | `false` | Incremental backup on startup (requires backup script) |
 | `claudeWs.backupScript` | `""` | Backup script absolute path |
+| `claudeWs.trashKeepDays` | `14` | Move trashed sessions older than N days to the OS Recycle Bin on startup; `0` = keep forever |
+| `claudeWs.trashPruneScript` | `""` | Trash-prune script (`prune-trash.ps1`) absolute path; empty = no auto-prune |
 | `claudeWs.accentColor` | `#00bfff` | Accent color: editor strings, HTML/XML tags, chat inline code, current-workspace icon |
 | `claudeWs.accentColorScope` | `currentTheme` | Accent scope: `currentTheme` applies to the current theme only; `allThemes` applies to all themes |
 | `claudeWs.reorderOnSwitch` | `true` | Move the target workspace folder to the first position on switch (rewrites `*.code-workspace`); off = soft switch without touching the workspace file |
 
-**Default guardModelEnvValues:**
-
-```json
-{
-  "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-4-20250514",
-  "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-20250514",
-  "ANTHROPIC_DEFAULT_FABLE_MODEL": "claude-opus-4-20250514"
-}
-```
+**How the model-ID guard works:** for each of Opus / Sonnet / Fable, the expected ID is derived from its `ANTHROPIC_DEFAULT_*_MODEL_NAME` display name (`Opus 5.5` → `claude-opus-5-5`; a trailing `(1M)` / `[1M]` and a leading `Claude` are ignored). Keep the display name in `Family Major[.Minor]` form; if a name cannot be parsed, that role is left untouched and a warning is written to the output channel.
 
 ### Known Limitations
 

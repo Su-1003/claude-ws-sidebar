@@ -46,7 +46,7 @@
 - **一键恢复会话** — 点击会话优先用官方 Claude Code 扩展打开编辑器标签页（`claude-vscode.editor.open`）；官方扩展未安装或调用失败时，回退为「在该会话目录开终端 + `claude --resume <id>`」
 - **右键菜单** — 恢复会话 / 终端打开 / 重命名 / 复制会话 ID / 在文件夹中显示 / 删除会话
   - 重命名仅保存在侧栏（扩展 globalState），不修改 Claude 的 jsonl 文件
-  - 删除是**移入** `<projects>/.trash/`（文件名加时间戳前缀），不真删，搬回原目录即可恢复
+  - 删除是**移入** `<projects>/.trash/`（文件名加时间戳前缀），不真删，可从工具栏恢复；超过 `trashKeepDays`（默认 14 天）的条目会在启动时移入 Windows 回收站
 - **新建会话** — 可在任意工作区下新建，支持终端模式或官方对话面板
 - **工作区操作** — 点击工作区弹出菜单：新建会话 / 新窗口打开 / 当前窗口打开 / 资源管理器定位 / 复制路径
 - **标题栏按钮** — 新建会话、切换工作区、刷新、从回收站恢复、选择强调色
@@ -54,7 +54,7 @@
 ### 数据来源
 
 - **工作区列表**：优先读取设置里的 `workspaceFile`；为空时依次回退：上次记住的工作区文件 → 当前打开的 `*.code-workspace` → 当前目录或上一级目录里的 `*.code-workspace` → 第一个工作区文件夹
-- **会话列表**：扫描 `~/.claude/projects/*/*.jsonl`，取第一条用户文本作为标题、`environment.snapshot.workingDirectory` 作为所属目录
+- **会话列表**：扫描 `~/.claude/projects/*/*.jsonl`，取第一条用户文本作为标题、会话的 `cwd`（消息行顶层 `cwd`，没有时回退 `environment.snapshot.workingDirectory`）作为所属目录
 - **分组规则**：按「会话目录位于哪个工作区目录下」归组（取最长路径前缀匹配）
 - 不属于任何工作区的会话可收在 **其他位置** 分组（默认隐藏）
 - 会话记录的目录被改名/删除时，行尾标注 `· 原目录已不存在`
@@ -94,27 +94,20 @@ vsce package                   # 生成 .vsix 文件
 | `claudeWs.maxSessionsPerWorkspace` | `8` | 每个工作区最多显示的会话数 |
 | `claudeWs.preferOfficialPanel` | `true` | 优先用官方扩展打开会话；关闭后一律开终端 |
 | `claudeWs.newSessionUsesPanel` | `true` | 新建会话使用官方对话面板；关闭后用终端 |
-| `claudeWs.guardModelEnv` | `false` | 守护 `~/.claude/settings.json` 中的模型名配置 |
-| `claudeWs.guardModelEnvValues` | 见下方 | 守护时要维持的模型名映射 |
+| `claudeWs.guardModelEnv` | `false` | 守护 `~/.claude/settings.json` 中的模型 ID（按 `*_MODEL_NAME` 反推） |
 | `claudeWs.repatchScript` | `""` | Claude 扩展 UI 补丁恢复脚本路径（为空则不启用） |
 | `claudeWs.syncGlobalOnChange` | `false` | 监听 CLAUDE.md 变化并同步到桌面端（需配置脚本和镜像路径） |
 | `claudeWs.syncGlobalScript` | `""` | 同步脚本绝对路径 |
 | `claudeWs.syncGlobalDst` | `""` | 镜像目标 CLAUDE.md 路径 |
 | `claudeWs.backupOnStart` | `false` | 启动时增量备份会话记录（需配置备份脚本） |
 | `claudeWs.backupScript` | `""` | 备份脚本绝对路径 |
+| `claudeWs.trashKeepDays` | `14` | 回收站会话保留天数：超过后启动时移到 Windows 回收站；`0` = 永久保留 |
+| `claudeWs.trashPruneScript` | `""` | 回收站清理脚本（`prune-trash.ps1`）绝对路径；为空则不自动清理 |
 | `claudeWs.accentColor` | `#00bfff` | 强调色：编辑器字符串、HTML/XML 标签、聊天行内代码、当前工作区图标 |
 | `claudeWs.accentColorScope` | `currentTheme` | 强调色范围：`currentTheme` 只对当前主题生效；`allThemes` 对所有主题生效 |
 | `claudeWs.reorderOnSwitch` | `true` | 切换工作区时把目标文件夹挪到第一位（会写回 `*.code-workspace`）；关闭后为软切换，不改工作区文件 |
 
-**guardModelEnvValues 默认值：**
-
-```json
-{
-  "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-4-20250514",
-  "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-20250514",
-  "ANTHROPIC_DEFAULT_FABLE_MODEL": "claude-opus-4-20250514"
-}
-```
+**模型 ID 守护怎么工作：** Opus / Sonnet / Fable 三个角色的期望 ID 由各自的 `ANTHROPIC_DEFAULT_*_MODEL_NAME` 显示名反推（`Opus 5.5` → `claude-opus-5-5`；结尾的 `(1M)` / `[1M]` 和开头的 `Claude` 会被忽略）。显示名保持 `家族 + 主版本[.次版本]` 格式；解析不出来的角色不守护，并在输出通道写一条警告。
 
 ### 已知限制
 

@@ -111,11 +111,8 @@ if (!capturedProvider) {
   process.exit(1);
 }
 
-const rootNodes = capturedProvider.getChildren();
-const pinnedNode = rootNodes[0];
-const pinnedItem = capturedProvider.getTreeItem(pinnedNode);
-console.log('根节点：' + rootNodes.length + ' 个 [' + pinnedItem.label + ']，命令注册：' + registered.map((r) => r.id).join(', '));
-const roots = capturedProvider.getChildren(pinnedNode);
+const roots = capturedProvider.getChildren();
+console.log('根节点：' + roots.length + ' 个，命令注册：' + registered.map((r) => r.id).join(', '));
 console.log('工作区节点：' + roots.length);
 for (const r of roots) {
   const item = capturedProvider.getTreeItem(r);

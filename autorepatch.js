@@ -8,7 +8,7 @@
  *   3. 变了就 spawn 一次 repatch.js（幂等脚本），有改动才执行
  *      workbench.action.webview.reloadWebviews，让新 CSS/JS 立刻生效。
  *
- * repatch.js 的位置写死在 REPATCH_CANDIDATES 里，找不到就只记日志、不报错。
+ * repatch.js 的位置由设置 claudeWs.repatchScript 指定，找不到就只记日志、不报错。
  */
 const vscode = require('vscode');
 const path = require('path');
@@ -40,15 +40,6 @@ function log(msg) {
   } catch (e) {
     /* 日志失败不影响主流程 */
   }
-}
-
-function findRepatch() {
-  for (const p of REPATCH_CANDIDATES) {
-    try {
-      if (fs.statSync(p).isFile()) return p;
-    } catch (e) { /* 继续找下一个 */ }
-  }
-  return null;
 }
 
 function cmpVer(a, b) {
@@ -149,7 +140,7 @@ function check(context, opts) {
   );
 }
 
-module.exports = { check, log, startEnvGuard, startGlobalSyncWatch, startProjectBackup };
+module.exports = { check, log, stop, startEnvGuard, startGlobalSyncWatch, startProjectBackup, startTrashPrune, pruneTrash };
 
 /* ---------------- 模型名 env 守护 ---------------- */
 // 2026-11-14 实测：CC Switch 在接管/同步时会重写 ~/.claude/settings.json 的 env，
@@ -158,33 +149,80 @@ module.exports = { check, log, startEnvGuard, startGlobalSyncWatch, startProject
 //   "claudeWs.guardModelEnv": false
 const CLAUDE_SETTINGS = path.join(os.homedir(), '.claude', 'settings.json');
 
+const MODEL_ROLES = [
+  { nameKey: 'ANTHROPIC_DEFAULT_OPUS_MODEL_NAME', idKey: 'ANTHROPIC_DEFAULT_OPUS_MODEL', suffix: '' },
+  { nameKey: 'ANTHROPIC_DEFAULT_SONNET_MODEL_NAME', idKey: 'ANTHROPIC_DEFAULT_SONNET_MODEL', suffix: '' },
+  { nameKey: 'ANTHROPIC_DEFAULT_FABLE_MODEL_NAME', idKey: 'ANTHROPIC_DEFAULT_FABLE_MODEL', suffix: '' },
+];
+
+// 2026-12-06 起：不再写死 ID，改以「显示名称」为唯一真源反推 ID。
+// CC Switch 的「模型映射 → 显示名称」写的是 *_MODEL_NAME；药丸从 ID 解析版本号，
+// 所以只要 ID 跟着 NAME 走，两处永远一致。名字须为「英文家族 + 版本号」
+// （Opus 5.5 / Opus 6 / Sonnet 6）；反推不出就保留现有 ID，不猜。
+function deriveModelId(displayName, suffix) {
+  const name = String(displayName || '')
+    .trim()
+    .replace(/\s*[\(\[]\s*1M\s*[\)\]]\s*$/i, '') // Sonnet 5 (1M) / [1M]
+    .replace(/^claude\s+/i, '');
+  const m = /^([A-Za-z]+)\s+(\d+(?:\.\d+)?)$/.exec(name);
+  if (!m) return null;
+  return `claude-${m[1].toLowerCase()}-${m[2].replace(/\./g, '-')}${suffix}`;
+}
+
 let envWatcher = null;
 let envTimer = null;
+let envRetryTimer = null;
 let envLastFix = 0;
+const warnedModelNames = new Set();
 
 function fixEnvIfNeeded(reason) {
   const cfg = vscode.workspace.getConfiguration('claudeWs');
   if (!cfg.get('guardModelEnv', false)) return;
+  let raw;
   let data;
   try {
-    data = JSON.parse(fs.readFileSync(CLAUDE_SETTINGS, 'utf8'));
+    raw = fs.readFileSync(CLAUDE_SETTINGS, 'utf8');
+    data = JSON.parse(raw);
   } catch (e) {
     return;
   }
   const env = data && data.env;
   if (!env) return;
-  const wantEnv = cfg.get('guardModelEnvValues', {});
-  const drifted = Object.keys(wantEnv).filter((k) => env[k] !== wantEnv[k]);
+  const wanted = MODEL_ROLES
+    .map((r) => {
+      const want = deriveModelId(env[r.nameKey], r.suffix);
+      if (!want && env[r.nameKey] && !warnedModelNames.has(env[r.nameKey])) {
+        warnedModelNames.add(env[r.nameKey]);
+        log(`模型显示名称解析不了，跳过守护：${env[r.nameKey]}（需形如 "Opus 5.5"）`);
+      }
+      return { idKey: r.idKey, want };
+    })
+    .filter((x) => x.want);
+  const drifted = wanted.filter((x) => env[x.idKey] !== x.want).map((x) => x.idKey);
   if (!drifted.length) return;
-  // 冷却 60s，避免和写入方互相拉锯
-  if (Date.now() - envLastFix < 60000) return;
-  envLastFix = Date.now();
-  for (const k of drifted) env[k] = wantEnv[k];
+  // 冷却 60s，避免和写入方互相拉锯；冷却内先排一次重试，别让漂移留到下次事件才修
+  const remain = 60000 - (Date.now() - envLastFix);
+  if (remain > 0) {
+    clearTimeout(envRetryTimer);
+    envRetryTimer = setTimeout(() => fixEnvIfNeeded(reason + '·冷却后重试'), remain + 200);
+    return;
+  }
+  for (const x of wanted) env[x.idKey] = x.want;
+  const tmp = CLAUDE_SETTINGS + '.tmp-guard';
   try {
-    fs.writeFileSync(CLAUDE_SETTINGS, JSON.stringify(data, null, 2) + '\n', 'utf8');
-    log(`已纠正被改写的模型名（${reason}）：${drifted.join(', ')}`);
+    // 改全局配置前留一份上一版；写到临时文件再 rename，避免读方看到半截 JSON
+    fs.writeFileSync(CLAUDE_SETTINGS + '.bak-guard', raw, 'utf8');
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmp, CLAUDE_SETTINGS);
+    const check = (JSON.parse(fs.readFileSync(CLAUDE_SETTINGS, 'utf8')).env) || {};
+    if (wanted.some((x) => check[x.idKey] !== x.want)) throw new Error('回读校验不一致');
+    envLastFix = Date.now();
+    log(`已按显示名称纠正模型 ID（${reason}）：${drifted.join(', ')}`);
   } catch (e) {
-    log(`纠正模型名失败：${e.message}`);
+    try { fs.unlinkSync(tmp); } catch (_) { /* rename 成功后临时文件已不存在 */ }
+    log(`纠正模型名失败：${e.message}，30 秒后重试`);
+    clearTimeout(envRetryTimer);
+    envRetryTimer = setTimeout(() => fixEnvIfNeeded(reason + '·写失败重试'), 30000);
   }
 }
 
@@ -229,6 +267,22 @@ function pickPwsh() {
   return 'powershell.exe';
 }
 
+/**
+ * 中文 Windows 上 PowerShell 往管道里写 stdout 用的是系统代码页（本机 gb2312），
+ * 直接按 UTF-8 解码会得到一串替换符（�），连 `/\[成功\]/` 这类关键字判断都会失效。
+ * 先按 UTF-8 解，发现替换符就改用 GBK 重解。
+ */
+function decodeText(buf) {
+  if (!buf || !buf.length) return '';
+  const utf8 = buf.toString('utf8');
+  if (utf8.indexOf('�') < 0) return utf8;
+  try {
+    return new TextDecoder('gbk').decode(buf);
+  } catch (e) {
+    return utf8;
+  }
+}
+
 function syncGlobalIfNeeded(reason) {
   const cfg = vscode.workspace.getConfiguration('claudeWs');
   if (!cfg.get('syncGlobalOnChange', false)) return;
@@ -246,14 +300,14 @@ function syncGlobalIfNeeded(reason) {
   execFile(
     pickPwsh(),
     ['-NoProfile', '-File', script],
-    { timeout: 60000, windowsHide: true },
+    { timeout: 60000, windowsHide: true, encoding: 'buffer' },
     (err, stdout, stderr) => {
       globalBusy = false;
       if (err) {
         log(`全局指令同步失败（${reason}）：${err.message}`);
         return;
       }
-      const ok = /\[成功\] 两边一致|已复制/.test(`${stdout || ''}${stderr || ''}`);
+      const ok = /\[成功\] 两边一致|已复制/.test(decodeText(stdout) + decodeText(stderr));
       log(ok ? `全局指令已同步到镜像（${reason}）` : `全局指令同步完成但有异常输出（${reason}）`);
     }
   );
@@ -297,9 +351,9 @@ function startProjectBackup() {
     execFile(
       pickPwsh(),
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script],
-      { timeout: 600000, windowsHide: true },
+      { timeout: 600000, windowsHide: true, encoding: 'buffer' },
       (err, stdout, stderr) => {
-        const text = `${stdout || ''}${stderr || ''}`.trim();
+        const text = (decodeText(stdout) + decodeText(stderr)).trim();
         if (err) {
           log(`聊天记录备份失败：${err.message}`);
           return;
@@ -309,4 +363,64 @@ function startProjectBackup() {
       }
     );
   }, 20000);
+}
+
+/* ---------------- 回收站保留期 ---------------- */
+// .trash 里的会话超过 claudeWs.trashKeepDays 天后，启动时由 prune-trash.ps1 移到
+// Windows 回收站（仍可恢复）。脚本路径由 claudeWs.trashPruneScript 指定；0 天 = 不清理。
+let trashTimer = null;
+
+/**
+ * @param {number} days
+ * @param {{script?:string, trashDir?:string, report?:function(string):void}} [opts]
+ */
+function pruneTrash(days, opts) {
+  const o = opts || {};
+  const say = o.report || log;
+  const cfg = vscode.workspace.getConfiguration('claudeWs');
+  const script = o.script !== undefined ? o.script : cfg.get('trashPruneScript', '');
+  if (!script) return;
+  try { if (!fs.statSync(script).isFile()) return; } catch (e) { return; }
+  const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Days', String(days)];
+  if (o.trashDir) args.push('-Trash', o.trashDir);
+  execFile(
+    pickPwsh(),
+    args,
+    { timeout: 120000, windowsHide: true, encoding: 'buffer' },
+    (err, stdout, stderr) => {
+      const text = (decodeText(stdout) + decodeText(stderr)).trim();
+      const last = text.split(/\r?\n/).filter(Boolean).pop() || '';
+      if (err) {
+        say(`回收站清理失败：${err.message}`);
+        return;
+      }
+      // 只记「真的移动了」的情况，避免每次启动都多一行「没有超期」
+      if (/^OK 移动/.test(last)) say(`回收站清理：${last}`);
+      else if (!/^OK /.test(last)) say(`回收站清理：${last || text}`);
+    }
+  );
+}
+
+function startTrashPrune() {
+  clearTimeout(trashTimer);
+  trashTimer = null;
+  const cfg = vscode.workspace.getConfiguration('claudeWs');
+  const days = Number(cfg.get('trashKeepDays', 14));
+  if (!Number.isFinite(days) || days <= 0) return;
+  if (!cfg.get('trashPruneScript', '')) return;
+  // 启动后 25 秒再跑，避开扩展激活高峰
+  trashTimer = setTimeout(() => pruneTrash(days), 25000);
+}
+
+/* ---------------- 释放 ---------------- */
+// 扩展停用/重装时由 extension.js 的 deactivate() 调用，关掉两个 fs.watch 和所有定时器。
+function stop() {
+  try { if (envWatcher) envWatcher.close(); } catch (e) { /* ignore */ }
+  try { if (globalWatcher) globalWatcher.close(); } catch (e) { /* ignore */ }
+  envWatcher = null;
+  globalWatcher = null;
+  clearTimeout(envTimer);
+  clearTimeout(envRetryTimer);
+  clearTimeout(globalTimer);
+  clearTimeout(trashTimer);
 }

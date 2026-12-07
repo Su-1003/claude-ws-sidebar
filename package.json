@@ -236,16 +236,7 @@
         "claudeWs.guardModelEnv": {
           "type": "boolean",
           "default": false,
-          "description": "守护 ~/.claude/settings.json 里的三个模型名（Opus/Sonnet/Fable 的 ANTHROPIC_DEFAULT_*_MODEL），被外部工具改回旧值时自动纠正。默认关闭。"
-        },
-        "claudeWs.guardModelEnvValues": {
-          "type": "object",
-          "default": {
-            "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-4-20250514",
-            "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-20250514",
-            "ANTHROPIC_DEFAULT_FABLE_MODEL": "claude-opus-4-20250514"
-          },
-          "description": "guardModelEnv 启用时要维持的模型名映射。键为环境变量名，值为期望值。"
+          "description": "守护 ~/.claude/settings.json 里的三个模型 ID（ANTHROPIC_DEFAULT_*_MODEL）：按对应的 *_MODEL_NAME 显示名反推期望值（如 Opus 5.5 → claude-opus-5-5，忽略结尾的 (1M)），被外部工具改写时自动纠正。默认关闭。"
         },
         "claudeWs.repatchScript": {
           "type": "string",
@@ -276,6 +267,16 @@
           "type": "string",
           "default": "",
           "description": "聊天记录备份脚本（backup-projects.ps1）的绝对路径。为空则不启用备份。"
+        },
+        "claudeWs.trashKeepDays": {
+          "type": "number",
+          "default": 14,
+          "description": "回收站 .trash 里的会话保留天数：超过后启动时移到 Windows 回收站（仍可恢复）。0 = 不自动清理。"
+        },
+        "claudeWs.trashPruneScript": {
+          "type": "string",
+          "default": "",
+          "description": "回收站清理脚本（prune-trash.ps1）的绝对路径。为空则不自动清理。"
         },
         "claudeWs.accentColor": {
           "type": "string",
