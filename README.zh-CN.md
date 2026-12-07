@@ -15,7 +15,7 @@
 
 <p align="center">
   给 VS Code 的 Claude Code 扩展加一个工作区会话管理侧栏 ——<br>
-  像 DSH 一样按工作区分组显示会话，一键切换。
+  像 Codex、DSH、Claude 桌面端一样按工作区分组显示会话，一键切换工作区。
 </p>
 
 <p align="center">

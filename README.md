@@ -15,7 +15,7 @@
 
 <p align="center">
   A workspace-aware session sidebar for Claude Code in VS Code —<br>
-  groups local sessions by workspace and switches with one click, DSH-style.
+  groups sessions by workspace and switches the active workspace in one click, like Codex, DSH and Claude Desktop.
 </p>
 
 <p align="center">

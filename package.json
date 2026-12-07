@@ -1,7 +1,7 @@
 {
   "name": "claude-ws-sidebar",
   "displayName": "Claude 工作空间",
-  "description": "像 DSH 一样按工作区分组显示 Claude Code 会话，一键切换工作区",
+  "description": "像 Codex、DSH、Claude 桌面端一样按工作区分组显示 Claude Code 会话，一键切换工作区",
   "version": "0.2.0",
   "publisher": "local-wyj",
   "license": "MIT",
